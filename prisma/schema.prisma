@@ -1,0 +1,360 @@
+// Customer Onboarding Platform - Database Schema
+// Designed with: fintech-architect + gdpr-compliance-officer patterns
+// Multi-tenant SaaS with GDPR compliance, financial data security, and audit logging
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ========================================
+// MULTI-TENANT & ORGANIZATIONS
+// ========================================
+
+model Organization {
+  id        String   @id @default(uuid())
+  name      String
+  slug      String   @unique
+
+  // Branding
+  primaryColor String   @default("#2563eb") @map("primary_color")
+  logoUrl      String?  @map("logo_url")
+
+  // Subscription
+  plan  String   @default("free")
+  seats Int      @default(5)
+
+  // Settings (JSON for flexibility)
+  settings Json @default("{}")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  users     User[]
+  customers Customer[]
+  sheets    Sheet[]
+  auditLogs AuditLog[]
+
+  @@map("organizations")
+}
+
+// ========================================
+// USERS (Onboarders + Admins)
+// ========================================
+
+model User {
+  id             String  @id @default(uuid())
+  organizationId String  @map("organization_id")
+
+  email String @unique
+  name  String?
+  role  String @default("onboarder") // admin, onboarder, viewer
+
+  // Auth (Supabase manages authentication)
+  authUserId String? @unique @map("auth_user_id")
+
+  // Soft delete (GDPR)
+  deletedAt DateTime? @map("deleted_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  organization     Organization   @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignedCustomers Customer[]
+  sheets           Sheet[]
+  auditLogs        AuditLog[]
+  sentMessages     Message[]      @relation("SentMessages")
+
+  @@index([organizationId])
+  @@index([authUserId])
+  @@map("users")
+}
+
+// ========================================
+// CUSTOMERS (Being Onboarded)
+// ========================================
+
+model Customer {
+  id             String  @id @default(uuid())
+  organizationId String  @map("organization_id")
+  assignedToId   String? @map("assigned_to_id")
+
+  // Personal Info
+  firstName   String? @map("first_name")
+  lastName    String? @map("last_name")
+  email       String?
+  phone       String?
+  dateOfBirth DateTime? @map("date_of_birth")
+
+  // Civil Status
+  civilStatus String? @map("civil_status") // single, married, divorced, widowed
+  dependents  Int     @default(0)
+
+  // Address (will be encrypted)
+  addressStreet String? @map("address_street")
+  addressCity   String? @map("address_city")
+  addressPostal String? @map("address_postal")
+  addressCountry String? @default("NO") @map("address_country")
+
+  // Work
+  employer         String? @map("employer")
+  occupation       String? @map("occupation")
+  employmentType   String? @map("employment_type") // full_time, part_time, self_employed, unemployed
+  employmentStartDate DateTime? @map("employment_start_date")
+
+  // Onboarding Status
+  status           String  @default("invited") // invited, in_progress, completed, archived
+  onboardingStep   Int     @default(1) @map("onboarding_step")
+  inviteToken      String? @unique @map("invite_token")
+  inviteExpiresAt  DateTime? @map("invite_expires_at")
+
+  // GDPR
+  consents           Json      @default("{}") // {terms: true, marketing: false, etc}
+  dataRetentionUntil DateTime? @map("data_retention_until")
+  deletedAt          DateTime? @map("deleted_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  organization Organization      @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  assignedTo   User?             @relation(fields: [assignedToId], references: [id])
+  finances     CustomerFinances?
+  documents    Document[]
+  conversation Conversation?
+  consentsLog  UserConsent[]
+
+  @@index([organizationId])
+  @@index([assignedToId])
+  @@index([status])
+  @@index([inviteToken])
+  @@map("customers")
+}
+
+// ========================================
+// FINANCIAL DATA (Separate for Security)
+// ========================================
+
+model CustomerFinances {
+  id         String @id @default(uuid())
+  customerId String @unique @map("customer_id")
+
+  // Income (stored as cents to avoid float precision issues)
+  annualIncome Int? @map("annual_income") // in cents
+  otherIncome  Int? @map("other_income") // in cents
+
+  // Expenses (monthly, in cents)
+  monthlyRent      Int? @map("monthly_rent")
+  monthlyUtilities Int? @map("monthly_utilities")
+  monthlyFood      Int? @map("monthly_food")
+  monthlyTransport Int? @map("monthly_transport")
+  monthlyOther     Int? @map("monthly_other")
+
+  // Debt
+  totalDebt            Int? @map("total_debt") // in cents
+  monthlyDebtPayments  Int? @map("monthly_debt_payments") // in cents
+
+  // Calculated Metrics
+  debtToIncomeRatio Decimal? @map("debt_to_income_ratio") @db.Decimal(5, 2) // percentage
+  disposableIncome  Int?     @map("disposable_income") // in cents
+
+  // Credit Check
+  creditScore          Int?      @map("credit_score")
+  creditCheckDate      DateTime? @map("credit_check_date")
+  creditCheckProvider  String?   @map("credit_check_provider")
+  creditCheckResult    Json?     @map("credit_check_result")
+
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@map("customer_finances")
+}
+
+// ========================================
+// DOCUMENTS (OCR + AI Analysis)
+// ========================================
+
+model Document {
+  id         String @id @default(uuid())
+  customerId String @map("customer_id")
+
+  // File Metadata
+  filename String
+  fileUrl  String @map("file_url") // Supabase Storage URL
+  fileSize Int?   @map("file_size")
+  mimeType String? @map("mime_type")
+
+  // Classification
+  documentType String? @map("document_type") // contract, id, bank_statement, tax_return, payslip
+
+  // OCR Results
+  ocrText        String?   @map("ocr_text") @db.Text
+  ocrConfidence  Decimal?  @map("ocr_confidence") @db.Decimal(3, 2)
+  ocrCompletedAt DateTime? @map("ocr_completed_at")
+
+  // AI Analysis (Claude)
+  aiExtractedData      Json?     @map("ai_extracted_data")
+  aiAnalysis           Json?     @map("ai_analysis")
+  aiConfidence         Decimal?  @map("ai_confidence") @db.Decimal(3, 2)
+  aiCompletedAt        DateTime? @map("ai_completed_at")
+  manualReviewRequired Boolean   @default(false) @map("manual_review_required")
+
+  // Processing Status
+  processingStatus String @default("uploaded") @map("processing_status") // uploaded, processing, completed, failed
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@index([documentType])
+  @@index([processingStatus])
+  @@map("documents")
+}
+
+// ========================================
+// MESSAGING SYSTEM
+// ========================================
+
+model Conversation {
+  id         String @id @default(uuid())
+  customerId String @unique @map("customer_id")
+
+  isArchived     Boolean   @default(false) @map("is_archived")
+  lastMessageAt  DateTime? @map("last_message_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  customer Customer  @relation(fields: [customerId], references: [id], onDelete: Cascade)
+  messages Message[]
+
+  @@map("conversations")
+}
+
+model Message {
+  id             String @id @default(uuid())
+  conversationId String @map("conversation_id")
+
+  // Sender (NULL if customer sent it)
+  senderId   String? @map("sender_id")
+  senderType String  @map("sender_type") // 'onboarder' or 'customer'
+
+  // Content
+  content     String @db.Text
+  attachments Json   @default("[]")
+
+  // Status
+  readAt DateTime? @map("read_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  conversation Conversation @relation(fields: [conversationId], references: [id], onDelete: Cascade)
+  sender       User?        @relation("SentMessages", fields: [senderId], references: [id])
+
+  @@index([conversationId])
+  @@index([senderId])
+  @@map("messages")
+}
+
+// ========================================
+// SHEETS/TABS (Excel-like Organization)
+// ========================================
+
+model Sheet {
+  id             String @id @default(uuid())
+  organizationId String @map("organization_id")
+  createdById    String @map("created_by_id")
+
+  name        String
+  description String?
+
+  // Filters and column config (JSON for flexibility)
+  filters      Json @default("{}") @map("filters")
+  columnConfig Json @default("{}") @map("column_config")
+
+  // Sharing
+  isShared   Boolean  @default(false) @map("is_shared")
+  sharedWith String[] @default([]) @map("shared_with")
+
+  // Order
+  position Int @default(0)
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  // Relations
+  organization Organization @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  createdBy    User         @relation(fields: [createdById], references: [id])
+
+  @@index([organizationId])
+  @@index([createdById])
+  @@map("sheets")
+}
+
+// ========================================
+// GDPR COMPLIANCE
+// ========================================
+
+model UserConsent {
+  id         String @id @default(uuid())
+  customerId String @map("customer_id")
+
+  consentType String  @map("consent_type") // terms, privacy, marketing, analytics
+  granted     Boolean
+  consentText String? @map("consent_text") @db.Text
+  version     Int     @default(1)
+
+  // Metadata for legal compliance
+  ipAddress String? @map("ip_address")
+  userAgent String? @map("user_agent")
+
+  grantedAt  DateTime? @map("granted_at")
+  revokedAt  DateTime? @map("revoked_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  customer Customer @relation(fields: [customerId], references: [id], onDelete: Cascade)
+
+  @@index([customerId])
+  @@index([consentType])
+  @@map("user_consents")
+}
+
+model AuditLog {
+  id             String @id @default(uuid())
+  userId         String? @map("user_id")
+  organizationId String? @map("organization_id")
+
+  // Action
+  action       String  @map("action")
+  resourceType String? @map("resource_type")
+  resourceId   String? @map("resource_id")
+
+  // Details
+  changes   Json?   @map("changes")
+  ipAddress String? @map("ip_address")
+  userAgent String? @map("user_agent")
+
+  createdAt DateTime @default(now()) @map("created_at")
+
+  // Relations
+  user         User?         @relation(fields: [userId], references: [id])
+  organization Organization? @relation(fields: [organizationId], references: [id])
+
+  @@index([userId])
+  @@index([resourceType, resourceId])
+  @@index([createdAt])
+  @@map("audit_log")
+}
